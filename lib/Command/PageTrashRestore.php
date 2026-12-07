@@ -47,7 +47,10 @@ class PageTrashRestore extends Command {
 			->setDescription('Restore a page from the collectives page trashbin.')
 			->addArgument('collective_id', InputArgument::REQUIRED, 'ID of the collective')
 			->addArgument('page_id', InputArgument::REQUIRED, 'ID of the page')
-			->addOption('recursive', 'r', InputOption::VALUE_NONE, 'also restore all trashed pages below the page');
+			->addOption('recursive', 'r', InputOption::VALUE_NONE, 'also restore all trashed pages below the page')
+			->addOption('deleted-after', null, InputOption::VALUE_REQUIRED, 'with --recursive, only restore pages below that were deleted at or after this time (e.g. "2026-11-11 08:00 +01:00" or a Unix timestamp)')
+			->addOption('deleted-before', null, InputOption::VALUE_REQUIRED, 'with --recursive, only restore pages below that were deleted at or before this time')
+			->addOption('dry-run', null, InputOption::VALUE_NONE, 'only show what would be restored');
 		parent::configure();
 	}
 
@@ -60,6 +63,14 @@ class PageTrashRestore extends Command {
 		$collectiveId = (int)$input->getArgument('collective_id');
 		$pageId = (int)$input->getArgument('page_id');
 		$recursive = (bool)$input->getOption('recursive');
+		$dryRun = (bool)$input->getOption('dry-run');
+		try {
+			$deletedAfter = self::parseTime($input->getOption('deleted-after'));
+			$deletedBefore = self::parseTime($input->getOption('deleted-before'));
+		} catch (\InvalidArgumentException $e) {
+			$output->writeln('<error>' . $e->getMessage() . '</error>');
+			return 1;
+		}
 
 		if ($this->collectiveMapper->findByIdAndUser($collectiveId) === null) {
 			$output->writeln('<error>Collective not found: ' . $collectiveId . '</error>');
@@ -93,7 +104,8 @@ class PageTrashRestore extends Command {
 			foreach ($rows as $row) {
 				// Attachment folders get restored together with their page
 				if (str_starts_with((string)$row['original_location'], $prefix)
-					&& !str_starts_with((string)$row['name'], '.attachments.')) {
+					&& !str_starts_with((string)$row['name'], '.attachments.')
+					&& self::isInTimeRange((int)$row['deleted_time'], $deletedAfter, $deletedBefore)) {
 					$toRestore[] = $row;
 				}
 			}
@@ -108,11 +120,24 @@ class PageTrashRestore extends Command {
 		usort($toRestore, static fn (array $a, array $b): int
 			=> substr_count((string)$a['original_location'], '/') <=> substr_count((string)$b['original_location'], '/'));
 
+		$collectiveFolder = $this->collectiveFolderManager->getFolder($collectiveId);
 		$restoredLocations = [];
 		$failed = 0;
 		foreach ($toRestore as $row) {
 			$originalLocation = (string)$row['original_location'];
 			$location = self::mapLocation($originalLocation, $restoredLocations);
+			if ($dryRun) {
+				$parentLocation = dirname($location);
+				$note = match (true) {
+					$parentLocation !== '.' && !$collectiveFolder->nodeExists($parentLocation) && !in_array($parentLocation, $restoredLocations, true)
+						=> ' (parent folder is missing, would land in the collective root)',
+					$collectiveFolder->nodeExists($location) => ' (location exists, would get a new name)',
+					default => '',
+				};
+				$restoredLocations[$originalLocation] = $location;
+				$output->writeln('Would restore ' . $originalLocation . $note);
+				continue;
+			}
 			try {
 				$restoredLocations[$originalLocation] = $this->trashBackend->restoreItemWithoutUser($collectiveId, (int)$row['file_id'], $location);
 				$output->writeln('Restored ' . $originalLocation . ' to ' . $restoredLocations[$originalLocation]);
@@ -145,6 +170,29 @@ class PageTrashRestore extends Command {
 		} catch (NotFoundException|InvalidPathException) {
 			return null;
 		}
+	}
+
+	/**
+	 * Unix timestamp of a time given as text or Unix timestamp, null if none is given
+	 *
+	 * @throws \InvalidArgumentException
+	 */
+	public static function parseTime(mixed $time): ?int {
+		if ($time === null || $time === '') {
+			return null;
+		}
+		if (is_numeric($time)) {
+			return (int)$time;
+		}
+		$timestamp = strtotime((string)$time);
+		if ($timestamp === false) {
+			throw new \InvalidArgumentException('Invalid time: ' . $time);
+		}
+		return $timestamp;
+	}
+
+	public static function isInTimeRange(int $time, ?int $after, ?int $before): bool {
+		return ($after === null || $time >= $after) && ($before === null || $time <= $before);
 	}
 
 	/**

@@ -37,6 +37,36 @@ class PageTrashRestoreTest extends TestCase {
 		self::assertEquals($expected, PageTrashRestore::mapLocation($location, $restoredLocations));
 	}
 
+	public function testParseTime(): void {
+		self::assertNull(PageTrashRestore::parseTime(null));
+		self::assertNull(PageTrashRestore::parseTime(''));
+		self::assertSame(1700000000, PageTrashRestore::parseTime('1700000000'));
+		self::assertSame(1700000000, PageTrashRestore::parseTime('2023-11-14 22:13:20 +00:00'));
+	}
+
+	public function testParseTimeInvalid(): void {
+		$this->expectException(\InvalidArgumentException::class);
+		PageTrashRestore::parseTime('not a time');
+	}
+
+	public static function timeRangeProvider(): array {
+		return [
+			'no range' => [100, null, null, true],
+			'at start' => [100, 100, null, true],
+			'before start' => [99, 100, null, false],
+			'at end' => [200, null, 200, true],
+			'after end' => [201, null, 200, false],
+			'inside' => [150, 100, 200, true],
+		];
+	}
+
+	/**
+	 * @dataProvider timeRangeProvider
+	 */
+	public function testIsInTimeRange(int $time, ?int $after, ?int $before, bool $expected): void {
+		self::assertSame($expected, PageTrashRestore::isInTimeRange($time, $after, $before));
+	}
+
 	public function testTrashbinDisabled(): void {
 		$appManager = $this->createMock(IAppManager::class);
 		$appManager->method('isEnabledForUser')->with('files_trashbin')->willReturn(false);
