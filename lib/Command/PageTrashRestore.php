@@ -17,6 +17,7 @@ use OCA\Collectives\Trash\PageTrashBackend;
 use OCA\Collectives\Trash\PageTrashManager;
 use OCP\App\IAppManager;
 use OCP\Files\File;
+use OCP\Files\Folder;
 use OCP\Files\InvalidPathException;
 use OCP\Files\Node;
 use OCP\Files\NotFoundException;
@@ -133,6 +134,11 @@ class PageTrashRestore extends Command {
 		usort($toRestore, static fn (array $a, array $b): int
 			=> substr_count((string)$a['original_location'], '/') <=> substr_count((string)$b['original_location'], '/'));
 
+		$trashIdsByLocation = [];
+		foreach ($rows as $row) {
+			$trashIdsByLocation[(string)$row['original_location']][] = (int)$row['file_id'];
+		}
+		$restoringLocations = array_flip(array_map(static fn (array $row): string => (string)$row['original_location'], $toRestore));
 		$collectiveFolder = $this->collectiveFolderManager->getFolder($collectiveId);
 		$restoredLocations = [];
 		$failed = 0;
@@ -158,6 +164,15 @@ class PageTrashRestore extends Command {
 				$note = ' (replacing the empty Readme.md that Collectives created)';
 			}
 
+			$readmeLocation = $originalLocation . '/' . PageInfo::INDEX_PAGE_TITLE . PageInfo::SUFFIX;
+			try {
+				$trashNode = $this->trashBackend->getTrashNodeWithoutUser($collectiveId, (int)$row['file_id']);
+				$warning = (isset($restoringLocations[$readmeLocation]) ? null : self::readmeWarning($trashNode, $trashIdsByLocation[$readmeLocation] ?? []))
+					?? self::mismatchWarning($trashNode);
+			} catch (NotFoundException|NotPermittedException) {
+				$warning = null;
+			}
+
 			if ($dryRun) {
 				$parentLocation = dirname($location);
 				if ($parentLocation !== '.' && !$collectiveFolder->nodeExists($parentLocation) && !in_array($parentLocation, $restoredLocations, true)) {
@@ -165,12 +180,14 @@ class PageTrashRestore extends Command {
 				}
 				$restoredLocations[$originalLocation] = $location;
 				$output->writeln('Would restore ' . $originalLocation . $note);
+				self::writeWarning($output, $warning);
 				continue;
 			}
 			try {
 				$placeholder?->delete();
 				$restoredLocations[$originalLocation] = $this->trashBackend->restoreItemWithoutUser($collectiveId, (int)$row['file_id'], $location);
 				$output->writeln('Restored ' . $originalLocation . ' to ' . $restoredLocations[$originalLocation] . $note);
+				self::writeWarning($output, $warning);
 			} catch (NotFoundException|NotPermittedException|InvalidPathException $e) {
 				$failed++;
 				$notRestored[] = $originalLocation;
@@ -210,6 +227,64 @@ class PageTrashRestore extends Command {
 		return $node instanceof File
 			&& $node->getName() === PageInfo::INDEX_PAGE_TITLE . PageInfo::SUFFIX
 			&& $node->getSize() === 0;
+	}
+
+	/**
+	 * Warning for a trashed folder page without `Readme.md`, null if it has one or is no folder
+	 *
+	 * @param list<int> $readmeTrashIds IDs of trash entries for the folder's `Readme.md`
+	 */
+	public static function readmeWarning(Node $trashNode, array $readmeTrashIds): ?string {
+		if (!$trashNode instanceof Folder) {
+			return null;
+		}
+		try {
+			$readme = $trashNode->get(PageInfo::INDEX_PAGE_TITLE . PageInfo::SUFFIX);
+			// In the file cache, but not in storage: the page is listed, but can't be opened
+			return $readme->getStorage()->file_exists($readme->getInternalPath())
+				? null
+				: 'its Readme.md is missing on disk, so the page can\'t be opened. Copy its Readme.md from the file backup to the same path, then run occ files:scan-app-data collectives.';
+		} catch (NotFoundException) {
+		}
+		if ($readmeTrashIds !== []) {
+			return 'its Readme.md is in the trash separately. Restore it afterwards by its ID: ' . implode(', ', $readmeTrashIds);
+		}
+		return 'it has no Readme.md, so Collectives will create an empty one. Take its Readme.md from the file backup.';
+	}
+
+	/**
+	 * Warning for a trashed page whose file differs from its file cache entry, null if it matches
+	 *
+	 * When two pages with the same name are deleted in the same second, the second one
+	 * overwrites the trash file of the first one. For folders, checks their `Readme.md`.
+	 */
+	public static function mismatchWarning(Node $trashNode): ?string {
+		if ($trashNode instanceof Folder) {
+			try {
+				$trashNode = $trashNode->get(PageInfo::INDEX_PAGE_TITLE . PageInfo::SUFFIX);
+			} catch (NotFoundException) {
+				return null;
+			}
+		}
+		if (!$trashNode instanceof File) {
+			return null;
+		}
+		$storage = $trashNode->getStorage();
+		$internalPath = $trashNode->getInternalPath();
+		$size = $storage->filesize($internalPath);
+		if ($size === false) {
+			return 'its page file is missing on disk. Take it from the file backup.';
+		}
+		if ($size !== $trashNode->getSize() || $storage->filemtime($internalPath) !== $trashNode->getMTime()) {
+			return 'its page file does not match the database. It may hold the content of another page that was deleted in the same second. Compare it with the file backup.';
+		}
+		return null;
+	}
+
+	private static function writeWarning(OutputInterface $output, ?string $warning): void {
+		if ($warning !== null) {
+			$output->writeln('<comment>  Warning: ' . $warning . '</comment>');
+		}
 	}
 
 	/**

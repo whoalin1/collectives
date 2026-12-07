@@ -155,11 +155,7 @@ class PageTrashBackend implements ITrashBackend {
 	 * @throws NotPermittedException
 	 */
 	public function restoreItemWithoutUser(int $collectiveId, int $fileId, ?string $location = null): string {
-		$row = $this->trashManager->getTrashItemByFileId($fileId);
-		if ($row === null || (int)$row['collective_id'] !== $collectiveId) {
-			throw new NotFoundException('Trash item ' . $fileId . ' not found in collective ' . $collectiveId);
-		}
-
+		$row = $this->getTrashRowWithoutUser($collectiveId, $fileId);
 		$name = (string)$row['name'];
 		$deletedTime = (int)$row['deleted_time'];
 		$node = $this->getTrashFolder($collectiveId)->get(self::getTrashFilename($name, $deletedTime));
@@ -179,6 +175,29 @@ class PageTrashBackend implements ITrashBackend {
 		}
 
 		return $restoredLocation;
+	}
+
+	/**
+	 * Node of a trash item in the trash folder, without user context
+	 *
+	 * @param int $fileId File ID of the trash item (folder ID for trashed folders)
+	 * @throws NotFoundException
+	 * @throws NotPermittedException
+	 */
+	public function getTrashNodeWithoutUser(int $collectiveId, int $fileId): Node {
+		$row = $this->getTrashRowWithoutUser($collectiveId, $fileId);
+		return $this->getTrashFolder($collectiveId)->get(self::getTrashFilename((string)$row['name'], (int)$row['deleted_time']));
+	}
+
+	/**
+	 * @throws NotFoundException
+	 */
+	private function getTrashRowWithoutUser(int $collectiveId, int $fileId): array {
+		$row = $this->trashManager->getTrashItemByFileId($fileId);
+		if ($row === null || (int)$row['collective_id'] !== $collectiveId) {
+			throw new NotFoundException('Trash item ' . $fileId . ' not found in collective ' . $collectiveId);
+		}
+		return $row;
 	}
 
 	/**

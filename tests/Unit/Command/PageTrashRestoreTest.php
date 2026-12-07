@@ -17,6 +17,8 @@ use OCP\App\IAppManager;
 use OCP\Files\File;
 use OCP\Files\Folder;
 use OCP\Files\Node;
+use OCP\Files\NotFoundException;
+use OCP\Files\Storage\IStorage;
 use Symfony\Component\Console\Tester\CommandTester;
 use Test\TestCase;
 
@@ -113,6 +115,91 @@ class PageTrashRestoreTest extends TestCase {
 		$node->method('getName')->willReturn($name);
 		$node->method('getSize')->willReturn($size);
 		self::assertSame($expected, PageTrashRestore::isPlaceholder($node));
+	}
+
+	private function createTrashFolder(?bool $readmeOnDisk): Folder {
+		$folder = $this->createMock(Folder::class);
+		if ($readmeOnDisk === null) {
+			$folder->method('get')->with('Readme.md')->willThrowException(new NotFoundException());
+		} else {
+			$storage = $this->createMock(IStorage::class);
+			$storage->method('file_exists')->with('trash/1/A.d1/Readme.md')->willReturn($readmeOnDisk);
+			$readme = $this->createMock(File::class);
+			$readme->method('getStorage')->willReturn($storage);
+			$readme->method('getInternalPath')->willReturn('trash/1/A.d1/Readme.md');
+			$folder->method('get')->with('Readme.md')->willReturn($readme);
+		}
+		return $folder;
+	}
+
+	public static function readmeWarningProvider(): array {
+		return [
+			'has Readme.md' => [true, [], null],
+			'no Readme.md' => [null, [], 'from the file backup'],
+			'Readme.md only in file cache' => [false, [12], 'missing on disk'],
+			'Readme.md in trash separately' => [null, [12, 13], 'by its ID: 12, 13'],
+		];
+	}
+
+	/**
+	 * @dataProvider readmeWarningProvider
+	 */
+	public function testReadmeWarning(?bool $readmeOnDisk, array $readmeTrashIds, ?string $expected): void {
+		$warning = PageTrashRestore::readmeWarning($this->createTrashFolder($readmeOnDisk), $readmeTrashIds);
+		if ($expected === null) {
+			self::assertNull($warning);
+		} else {
+			self::assertStringContainsString($expected, (string)$warning);
+		}
+	}
+
+	private function createTrashFile(int|false $diskSize, int $diskMTime, int $size, int $mtime): File {
+		$storage = $this->createMock(IStorage::class);
+		$storage->method('filesize')->with('trash/1/Readme.md.d1')->willReturn($diskSize);
+		$storage->method('filemtime')->with('trash/1/Readme.md.d1')->willReturn($diskMTime);
+		$file = $this->createMock(File::class);
+		$file->method('getStorage')->willReturn($storage);
+		$file->method('getInternalPath')->willReturn('trash/1/Readme.md.d1');
+		$file->method('getSize')->willReturn($size);
+		$file->method('getMTime')->willReturn($mtime);
+		return $file;
+	}
+
+	public static function mismatchWarningProvider(): array {
+		return [
+			'matches' => [10, 100, 10, 100, null],
+			'missing on disk' => [false, 100, 10, 100, 'missing on disk'],
+			'other size' => [12, 100, 10, 100, 'does not match'],
+			'other mtime' => [10, 101, 10, 100, 'does not match'],
+		];
+	}
+
+	/**
+	 * @dataProvider mismatchWarningProvider
+	 */
+	public function testMismatchWarning(int|false $diskSize, int $diskMTime, int $size, int $mtime, ?string $expected): void {
+		$warning = PageTrashRestore::mismatchWarning($this->createTrashFile($diskSize, $diskMTime, $size, $mtime));
+		if ($expected === null) {
+			self::assertNull($warning);
+		} else {
+			self::assertStringContainsString($expected, (string)$warning);
+		}
+	}
+
+	public function testMismatchWarningFolder(): void {
+		$folder = $this->createMock(Folder::class);
+		$folder->method('get')->with('Readme.md')->willReturn($this->createTrashFile(12, 100, 10, 100));
+		self::assertStringContainsString('does not match', (string)PageTrashRestore::mismatchWarning($folder));
+	}
+
+	public function testMismatchWarningFolderWithoutReadme(): void {
+		$folder = $this->createMock(Folder::class);
+		$folder->method('get')->with('Readme.md')->willThrowException(new NotFoundException());
+		self::assertNull(PageTrashRestore::mismatchWarning($folder));
+	}
+
+	public function testReadmeWarningFile(): void {
+		self::assertNull(PageTrashRestore::readmeWarning($this->createMock(File::class), []));
 	}
 
 	public function testTrashbinDisabled(): void {
