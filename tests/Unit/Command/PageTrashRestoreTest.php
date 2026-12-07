@@ -14,6 +14,9 @@ use OCA\Collectives\Db\CollectiveMapper;
 use OCA\Collectives\Mount\CollectiveFolderManager;
 use OCA\Collectives\Trash\PageTrashManager;
 use OCP\App\IAppManager;
+use OCP\Files\File;
+use OCP\Files\Folder;
+use OCP\Files\Node;
 use Symfony\Component\Console\Tester\CommandTester;
 use Test\TestCase;
 
@@ -65,6 +68,34 @@ class PageTrashRestoreTest extends TestCase {
 	 */
 	public function testIsInTimeRange(int $time, ?int $after, ?int $before, bool $expected): void {
 		self::assertSame($expected, PageTrashRestore::isInTimeRange($time, $after, $before));
+	}
+
+	public function testSplitDuplicates(): void {
+		$a = ['original_location' => 'A', 'file_id' => 1];
+		$c1 = ['original_location' => 'C.md', 'file_id' => 2];
+		$c2 = ['original_location' => 'C.md', 'file_id' => 3];
+		$b = ['original_location' => 'A/B.md', 'file_id' => 4];
+		self::assertSame([[$a, $b], ['C.md' => [$c1, $c2]]], PageTrashRestore::splitDuplicates([$a, $c1, $b, $c2]));
+	}
+
+	public static function placeholderProvider(): array {
+		return [
+			'empty Readme.md' => [File::class, 'Readme.md', 0, true],
+			'Readme.md with content' => [File::class, 'Readme.md', 10, false],
+			'empty page' => [File::class, 'Page.md', 0, false],
+			'folder' => [Folder::class, 'Readme.md', 0, false],
+		];
+	}
+
+	/**
+	 * @dataProvider placeholderProvider
+	 * @param class-string<Node> $class
+	 */
+	public function testIsPlaceholder(string $class, string $name, int $size, bool $expected): void {
+		$node = $this->createMock($class);
+		$node->method('getName')->willReturn($name);
+		$node->method('getSize')->willReturn($size);
+		self::assertSame($expected, PageTrashRestore::isPlaceholder($node));
 	}
 
 	public function testTrashbinDisabled(): void {

@@ -11,12 +11,14 @@ namespace OCA\Collectives\Command;
 
 use OCA\Collectives\Db\CollectiveMapper;
 use OCA\Collectives\Fs\NodeHelper;
+use OCA\Collectives\Model\PageInfo;
 use OCA\Collectives\Mount\CollectiveFolderManager;
 use OCA\Collectives\Trash\PageTrashBackend;
 use OCA\Collectives\Trash\PageTrashManager;
 use OCP\App\IAppManager;
 use OCP\Files\File;
 use OCP\Files\InvalidPathException;
+use OCP\Files\Node;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
 use OCP\Server;
@@ -116,6 +118,15 @@ class PageTrashRestore extends Command {
 			return 0;
 		}
 
+		// Several trash entries for the same location, e.g. from a sync client that deleted a page,
+		// uploaded it again and deleted it again: restoring all of them would create numbered copies.
+		[$toRestore, $duplicates] = self::splitDuplicates($toRestore);
+		foreach ($duplicates as $originalLocation => $locationRows) {
+			$output->writeln('<comment>Skipped ' . $originalLocation . ': ' . count($locationRows) . ' trash entries for this location. Restore the right one by its ID: '
+				. implode(', ', array_map(static fn (array $row): string => $row['file_id'] . ' (deleted ' . date('Y-m-d H:i:s', (int)$row['deleted_time']) . ')', $locationRows))
+				. '</comment>');
+		}
+
 		// Restore parents first, so that children end up inside them
 		usort($toRestore, static fn (array $a, array $b): int
 			=> substr_count((string)$a['original_location'], '/') <=> substr_count((string)$b['original_location'], '/'));
@@ -126,21 +137,31 @@ class PageTrashRestore extends Command {
 		foreach ($toRestore as $row) {
 			$originalLocation = (string)$row['original_location'];
 			$location = self::mapLocation($originalLocation, $restoredLocations);
+			$note = '';
+			$placeholder = null;
+			if ($collectiveFolder->nodeExists($location)) {
+				$placeholder = $collectiveFolder->get($location);
+				if (!self::isPlaceholder($placeholder)) {
+					// Restoring would create a numbered copy next to what is there now
+					$output->writeln('<comment>Skipped ' . $originalLocation . ': ' . $location . ' exists in the collective. Move it away first to restore this page there.</comment>');
+					continue;
+				}
+				$note = ' (replacing the empty Readme.md that Collectives created)';
+			}
+
 			if ($dryRun) {
 				$parentLocation = dirname($location);
-				$note = match (true) {
-					$parentLocation !== '.' && !$collectiveFolder->nodeExists($parentLocation) && !in_array($parentLocation, $restoredLocations, true)
-						=> ' (parent folder is missing, would land in the collective root)',
-					$collectiveFolder->nodeExists($location) => ' (location exists, would get a new name)',
-					default => '',
-				};
+				if ($parentLocation !== '.' && !$collectiveFolder->nodeExists($parentLocation) && !in_array($parentLocation, $restoredLocations, true)) {
+					$note = ' (parent folder is missing, would land in the collective root)';
+				}
 				$restoredLocations[$originalLocation] = $location;
 				$output->writeln('Would restore ' . $originalLocation . $note);
 				continue;
 			}
 			try {
+				$placeholder?->delete();
 				$restoredLocations[$originalLocation] = $this->trashBackend->restoreItemWithoutUser($collectiveId, (int)$row['file_id'], $location);
-				$output->writeln('Restored ' . $originalLocation . ' to ' . $restoredLocations[$originalLocation]);
+				$output->writeln('Restored ' . $originalLocation . ' to ' . $restoredLocations[$originalLocation] . $note);
 			} catch (NotFoundException|NotPermittedException|InvalidPathException $e) {
 				$failed++;
 				$output->writeln('<error>Failed to restore ' . $originalLocation . ': ' . $e->getMessage() . '</error>');
@@ -173,6 +194,15 @@ class PageTrashRestore extends Command {
 	}
 
 	/**
+	 * Whether a node is an empty `Readme.md`, as Collectives creates for folders without one
+	 */
+	public static function isPlaceholder(Node $node): bool {
+		return $node instanceof File
+			&& $node->getName() === PageInfo::INDEX_PAGE_TITLE . PageInfo::SUFFIX
+			&& $node->getSize() === 0;
+	}
+
+	/**
 	 * Unix timestamp of a time given as text or Unix timestamp, null if none is given
 	 *
 	 * @throws \InvalidArgumentException
@@ -193,6 +223,29 @@ class PageTrashRestore extends Command {
 
 	public static function isInTimeRange(int $time, ?int $after, ?int $before): bool {
 		return ($after === null || $time >= $after) && ($before === null || $time <= $before);
+	}
+
+	/**
+	 * Split trash rows into those with a location of their own and those that share one
+	 *
+	 * @param list<array> $rows
+	 * @return array{0: list<array>, 1: array<string, list<array>>} unique rows, shared rows by location
+	 */
+	public static function splitDuplicates(array $rows): array {
+		$byLocation = [];
+		foreach ($rows as $row) {
+			$byLocation[(string)$row['original_location']][] = $row;
+		}
+		$unique = [];
+		$duplicates = [];
+		foreach ($byLocation as $location => $locationRows) {
+			if (count($locationRows) === 1) {
+				$unique[] = $locationRows[0];
+			} else {
+				$duplicates[$location] = $locationRows;
+			}
+		}
+		return [$unique, $duplicates];
 	}
 
 	/**
