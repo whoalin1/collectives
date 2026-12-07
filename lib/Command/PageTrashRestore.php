@@ -121,7 +121,9 @@ class PageTrashRestore extends Command {
 		// Several trash entries for the same location, e.g. from a sync client that deleted a page,
 		// uploaded it again and deleted it again: restoring all of them would create numbered copies.
 		[$toRestore, $duplicates] = self::splitDuplicates($toRestore);
+		$notRestored = [];
 		foreach ($duplicates as $originalLocation => $locationRows) {
+			$notRestored[] = (string)$originalLocation;
 			$output->writeln('<comment>Skipped ' . $originalLocation . ': ' . count($locationRows) . ' trash entries for this location. Restore the right one by its ID: '
 				. implode(', ', array_map(static fn (array $row): string => $row['file_id'] . ' (deleted ' . date('Y-m-d H:i:s', (int)$row['deleted_time']) . ')', $locationRows))
 				. '</comment>');
@@ -136,6 +138,12 @@ class PageTrashRestore extends Command {
 		$failed = 0;
 		foreach ($toRestore as $row) {
 			$originalLocation = (string)$row['original_location'];
+			// Without its parent, a page would land in the collective root
+			if (null !== $parent = self::findAncestor($originalLocation, $notRestored)) {
+				$notRestored[] = $originalLocation;
+				$output->writeln('<comment>Skipped ' . $originalLocation . ': ' . $parent . ' was not restored</comment>');
+				continue;
+			}
 			$location = self::mapLocation($originalLocation, $restoredLocations);
 			$note = '';
 			$placeholder = null;
@@ -143,6 +151,7 @@ class PageTrashRestore extends Command {
 				$placeholder = $collectiveFolder->get($location);
 				if (!self::isPlaceholder($placeholder)) {
 					// Restoring would create a numbered copy next to what is there now
+					$notRestored[] = $originalLocation;
 					$output->writeln('<comment>Skipped ' . $originalLocation . ': ' . $location . ' exists in the collective. Move it away first to restore this page there.</comment>');
 					continue;
 				}
@@ -164,6 +173,7 @@ class PageTrashRestore extends Command {
 				$output->writeln('Restored ' . $originalLocation . ' to ' . $restoredLocations[$originalLocation] . $note);
 			} catch (NotFoundException|NotPermittedException|InvalidPathException $e) {
 				$failed++;
+				$notRestored[] = $originalLocation;
 				$output->writeln('<error>Failed to restore ' . $originalLocation . ': ' . $e->getMessage() . '</error>');
 			}
 		}
@@ -246,6 +256,20 @@ class PageTrashRestore extends Command {
 			}
 		}
 		return [$unique, $duplicates];
+	}
+
+	/**
+	 * The first of the given locations that contains a location, null if none does
+	 *
+	 * @param list<string> $ancestors
+	 */
+	public static function findAncestor(string $location, array $ancestors): ?string {
+		foreach ($ancestors as $ancestor) {
+			if (str_starts_with($location, $ancestor . '/')) {
+				return $ancestor;
+			}
+		}
+		return null;
 	}
 
 	/**

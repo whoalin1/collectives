@@ -78,6 +78,23 @@ class PageTrashRestoreTest extends TestCase {
 		self::assertSame([[$a, $b], ['C.md' => [$c1, $c2]]], PageTrashRestore::splitDuplicates([$a, $c1, $b, $c2]));
 	}
 
+	public static function findAncestorProvider(): array {
+		return [
+			'none' => ['A/B.md', [], null],
+			'parent' => ['A/B.md', ['A'], 'A'],
+			'grandparent' => ['A/B/C.md', ['A'], 'A'],
+			'sibling with common prefix' => ['A2/B.md', ['A'], null],
+			'same location' => ['A', ['A'], null],
+		];
+	}
+
+	/**
+	 * @dataProvider findAncestorProvider
+	 */
+	public function testFindAncestor(string $location, array $ancestors, ?string $expected): void {
+		self::assertSame($expected, PageTrashRestore::findAncestor($location, $ancestors));
+	}
+
 	public static function placeholderProvider(): array {
 		return [
 			'empty Readme.md' => [File::class, 'Readme.md', 0, true],
